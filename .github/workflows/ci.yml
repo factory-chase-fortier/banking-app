@@ -16,7 +16,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: '3.12'
       
       - name: Cache Python dependencies
         uses: actions/cache@v4
@@ -31,6 +31,9 @@ jobs:
           cd backend
           pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Test dependency setup script
+        run: python -m unittest discover -s scripts/tests -v
       
       - name: Run linter (Ruff)
         run: |
@@ -61,7 +64,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       
       - name: Cache node modules
         uses: actions/cache@v4

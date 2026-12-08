@@ -1,91 +1,63 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# Transaction Monitoring System - Setup Script (macOS/Linux)
-# This script automates the initial setup process
+# Install dependencies only. Starting services and seeding data are separate steps.
+set -euo pipefail
 
-set -e  # Exit on error
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
 
-echo "=================================="
-echo "Transaction Monitoring System"
-echo "Setup Script for macOS/Linux"
-echo "=================================="
-echo ""
-
-# Check prerequisites
-echo "Checking prerequisites..."
-
-if ! command -v python3 &> /dev/null; then
-    echo "❌ Error: Python 3 is not installed"
-    echo "Please install Python 3.10+ from https://www.python.org/"
-    exit 1
+if [[ -z "${PYTHON:-}" ]]; then
+    if command -v python3.12 >/dev/null 2>&1; then
+        PYTHON=python3.12
+    else
+        PYTHON=python3
+    fi
 fi
 
-if ! command -v node &> /dev/null; then
-    echo "❌ Error: Node.js is not installed"
-    echo "Please install Node.js 18+ from https://nodejs.org/"
-    exit 1
+for command_name in "$PYTHON" node npm; do
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        echo "Error: $command_name is required. Install Python 3.12 (with venv) and Node.js 22 (with npm)." >&2
+        exit 1
+    fi
+done
+
+PYTHON_VERSION="$("$PYTHON" -c '
+import sys
+if not (3, 10) <= sys.version_info[:2] < (3, 14):
+    sys.exit("Error: these dependency pins require Python 3.10-3.13; use Python 3.12.")
+print(f"{sys.version_info.major}.{sys.version_info.minor}")
+')"
+node -e '
+if (Number(process.versions.node.split(".")[0]) < 18) {
+    console.error("Error: Node.js 18+ is required; use Node.js 22.");
+    process.exit(1);
+}
+'
+
+if [[ -e backend/venv ]]; then
+    if [[ ! -x backend/venv/bin/python ]]; then
+        echo "Error: backend/venv is incomplete. Move it aside and rerun setup." >&2
+        exit 1
+    fi
+    VENV_VERSION="$(backend/venv/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+    if [[ "$VENV_VERSION" != "$PYTHON_VERSION" ]]; then
+        echo "Error: backend/venv uses Python $VENV_VERSION, but setup selected $PYTHON_VERSION." >&2
+        echo "Choose a matching PYTHON executable, or move backend/venv aside and rerun setup." >&2
+        exit 1
+    fi
+else
+    "$PYTHON" -m venv backend/venv
 fi
 
-echo "✅ Python $(python3 --version) found"
-echo "✅ Node.js $(node --version) found"
-echo ""
+echo "Installing backend dependencies with Python $PYTHON_VERSION..."
+backend/venv/bin/python -m pip install \
+    -r backend/requirements.txt -r backend/requirements-dev.txt
+backend/venv/bin/python -m pip check
 
-# Backend setup
-echo "Setting up backend..."
-cd backend
+echo "Installing frontend dependencies from package-lock.json..."
+npm --prefix frontend ci --include=dev
 
-if [ ! -d "venv" ]; then
-    echo "Creating Python virtual environment..."
-    python3 -m venv venv
-fi
-
-echo "Activating virtual environment..."
-source venv/bin/activate
-
-echo "Installing Python dependencies..."
-pip install --quiet --upgrade pip
-pip install --quiet -r requirements.txt -r requirements-dev.txt
-
-echo "✅ Backend dependencies installed"
-echo ""
-
-# Seed database
-echo "Seeding database with sample data..."
-python -m app.utils.seed_data
-echo "✅ Database seeded successfully"
-echo ""
-
-cd ..
-
-# Frontend setup
-echo "Setting up frontend..."
-cd frontend
-
-echo "Installing Node.js dependencies..."
-npm install --silent
-
-echo "✅ Frontend dependencies installed"
-echo ""
-
-cd ..
-
-# Success message
-echo "=================================="
-echo "✅ Setup Complete!"
-echo "=================================="
-echo ""
-echo "To start the application:"
-echo ""
-echo "Terminal 1 (Backend):"
-echo "  cd backend"
-echo "  source venv/bin/activate"
-echo "  uvicorn app.main:app --reload"
-echo ""
-echo "Terminal 2 (Frontend):"
-echo "  cd frontend"
-echo "  npm run dev"
-echo ""
-echo "Then open http://localhost:5173 in your browser"
-echo ""
-echo "For the full demo guide, see: docs/demo.md"
-echo "=================================="
+echo "Setup complete. No servers were started and no database was seeded."
+echo "Backend: cd \"$ROOT_DIR/backend\" && source venv/bin/activate && uvicorn app.main:app --reload"
+echo "Frontend: cd \"$ROOT_DIR/frontend\" && npm run dev"
+echo "After starting the backend, seed demo data separately with: python -m app.utils.seed_data"

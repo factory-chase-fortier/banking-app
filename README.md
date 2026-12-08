@@ -44,11 +44,23 @@ The system automatically analyzes transactions using 6 rules:
 
 ### Prerequisites
 
-- Python 3.10+ (3.14 recommended)
-- Node.js 18+ (20 recommended)  
+- Python 3.12 with the `venv` module (see `.python-version`)
+- Node.js 22 with npm (see `.nvmrc`)
 - Git
 
 ### Installation
+
+For dependency-only setup on Linux/macOS, run `bash scripts/setup.sh` from
+any working directory using the script's path. It creates `backend/venv`,
+installs backend runtime and development requirements, checks their consistency,
+and runs `npm ci --include=dev` for the frontend. It does not start servers or
+seed the database. Set `PYTHON=/path/to/python3.12` to select an interpreter.
+The generated virtual environment and `node_modules` must not be committed.
+
+For a Factory Environment, add this repository and use `bash scripts/setup.sh`
+as its **repository setup script** (not the global script). Ensure Python 3.12
+with `venv` and Node.js 22 are available in the base environment first. No app
+credentials or running backend are needed to install dependencies.
 
 **1. Clone the repository:**
 ```bash
@@ -78,7 +90,7 @@ python -m app.utils.seed_data
 **5. Frontend setup (new terminal):**
 ```bash
 cd frontend
-npm install
+npm ci --include=dev
 npm run dev
 ```
 
