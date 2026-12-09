@@ -1,0 +1,51 @@
+project: Transaction Monitoring System
+platform: github
+imagemagick: true
+video_evidence: true
+droid_control:
+  plugin: droid-control@factory-plugins
+  compose: true
+environments:
+  local:
+    url: http://localhost:5173
+    api_url: http://localhost:8000
+    strategy: local_checked_out_branch
+    preferred_factory_environment: cf-demos
+    restrictions:
+      - Synthetic data in a new run-owned SQLite database only.
+      - Never connect to shared, staging, or production databases.
+      - Never submit real financial transactions or use customer data.
+      - Never change application code, CI gates, credentials, or shared profiles.
+default_target: local
+auth:
+  method: none
+  provider: none
+personas:
+  - name: demo_analyst
+    description: Unauthenticated demo analyst; analyst name is review metadata, not identity.
+    credentials_source: none
+    test_focus: [queues, filters, pagination, history, reviews, dashboard, api_validation]
+    cannot_do: [access_real_data, act_on_shared_databases, claim_role_based_authorization]
+apps:
+  web:
+    path_patterns: ['frontend/**']
+    skill: qa-web
+    test_tool: agent-browser
+  backend:
+    path_patterns: ['backend/**']
+    skill: qa-backend
+    test_tool: curl
+feature_flags:
+  provider: none
+integrations: {}
+runtime:
+  node: '22.23.5'
+  npm: '10.9.11'
+  setup_command: bash scripts/setup.sh
+  service_command: python3 scripts/qa/serve.py --run-id "$RUN_ID"
+  dataset: populated
+cleanup:
+  auto_cleanup: true
+  strategy: reset-db
+  instructions: Stop only the run-owned services, then remove their temporary database directory. Never reset backend/transactions.db or any supplied database.
+failure_learning: open_pr
