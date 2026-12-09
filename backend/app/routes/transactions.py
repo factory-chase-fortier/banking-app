@@ -89,9 +89,9 @@ def get_transactions(
         query = query.filter(Transaction.timestamp >= date_from)
     if date_to:
         query = query.filter(Transaction.timestamp <= date_to)
-    if min_amount:
+    if min_amount is not None:
         query = query.filter(Transaction.amount >= min_amount)
-    if max_amount:
+    if max_amount is not None:
         query = query.filter(Transaction.amount <= max_amount)
     
     # Get total count
