@@ -65,6 +65,58 @@ def test_get_transactions_pagination(client, db_session):
     assert data["offset"] == 0
 
 
+def _add_amount_transactions(db_session, amounts):
+    for i, amount in enumerate(amounts):
+        db_session.add(Transaction(
+            id=f"TXN-AMT-{i}",
+            account_number="**** 0000",
+            account_holder_name="Test Holder",
+            amount=Decimal(amount),
+            merchant_name="Merchant",
+            merchant_category="Retail",
+            transaction_type="CARD",
+            location_city="New York",
+            location_country="US",
+            latitude=40.7128,
+            longitude=-74.0060,
+            timestamp=datetime.utcnow(),
+            status=TransactionStatus.CLEARED,
+            risk_level=RiskLevel.LOW,
+            risk_score=0,
+            fraud_flags=[]
+        ))
+    db_session.commit()
+
+
+def test_get_transactions_max_amount_zero_excludes_positive(client, db_session):
+    _add_amount_transactions(db_session, ["10.00", "250.00"])
+
+    for max_amount in ("0", "0.00"):
+        response = client.get(f"/api/v1/transactions?max_amount={max_amount}")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 0
+        assert data["transactions"] == []
+
+
+def test_get_transactions_min_amount_zero_is_applied(client, db_session):
+    _add_amount_transactions(db_session, ["-5.00", "0.00", "10.00"])
+
+    response = client.get("/api/v1/transactions?min_amount=0")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total"] == 2
+    assert sorted(Decimal(t["amount"]) for t in data["transactions"]) == [Decimal("0"), Decimal("10")]
+
+
+def test_get_transactions_without_amount_bounds_returns_all(client, db_session):
+    _add_amount_transactions(db_session, ["-5.00", "0.00", "10.00"])
+
+    response = client.get("/api/v1/transactions")
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+
+
 def test_get_single_transaction(client, sample_transaction):
     response = client.get(f"/api/v1/transactions/{sample_transaction.id}")
     assert response.status_code == 200
