@@ -86,3 +86,12 @@ export function getStatusColor(status: string): {
       return { bg: 'bg-gray-100', text: 'text-gray-800' };
   }
 }
+
+export function formatShowingRange(page: number, limit: number, total: number): string {
+  if (total <= 0) {
+    return '0-0';
+  }
+  const start = page * limit + 1;
+  const end = Math.min((page + 1) * limit, total);
+  return `${start}-${end}`;
+}

@@ -3,6 +3,7 @@ import { useTransactions } from '@/hooks/useTransactions';
 import { TransactionCard } from '@/components/TransactionCard';
 import { ReviewModal } from '@/components/ReviewModal';
 import { Transaction, TransactionStatus, RiskLevel } from '@/types/transaction';
+import { formatShowingRange } from '@/utils/formatters';
 
 export function AllTransactions() {
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
@@ -109,7 +110,7 @@ export function AllTransactions() {
       ) : (
         <>
           <div className="mb-4 text-sm text-gray-600">
-            Showing {page * limit + 1}-{Math.min((page + 1) * limit, data?.total || 0)} of {data?.total || 0} transactions
+            Showing {formatShowingRange(page, limit, data?.total || 0)} of {data?.total || 0} transactions
           </div>
           
           <div className="grid gap-4">
