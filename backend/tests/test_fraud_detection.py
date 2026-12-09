@@ -32,7 +32,8 @@ def base_transaction():
         location_country="US",
         latitude=40.7128,
         longitude=-74.0060,
-        timestamp=datetime.utcnow(),
+        # Non-time-specific scenarios must not trigger the unusual-hours rule.
+        timestamp=datetime(2026, 1, 15, 12, 30),
         status=TransactionStatus.CLEARED,
         risk_level=RiskLevel.LOW,
         risk_score=0,
@@ -308,6 +309,15 @@ class TestAmountDeviationRule:
 
 
 class TestFraudDetectionService:
+    @pytest.fixture(autouse=True, params=range(24), ids=lambda hour: f"utc-{hour:02d}")
+    def utc_clock(self, monkeypatch, request):
+        class FrozenDatetime(datetime):
+            @classmethod
+            def utcnow(cls):
+                return cls(2026, 1, 15, request.param, 30)
+
+        monkeypatch.setattr(f"{__name__}.datetime", FrozenDatetime)
+
     def test_low_risk_cleared(self, fraud_service, base_transaction):
         result = fraud_service.analyze_transaction(base_transaction, [])
         assert result["risk_level"] == RiskLevel.LOW
@@ -345,7 +355,7 @@ class TestFraudDetectionService:
                 transaction_type="CARD",
                 location_city="New York",
                 location_country="US",
-                timestamp=datetime.utcnow() - timedelta(days=1),
+                timestamp=base_transaction.timestamp - timedelta(days=1),
                 status=TransactionStatus.CLEARED,
                 risk_level=RiskLevel.LOW,
                 risk_score=0,
@@ -358,4 +368,5 @@ class TestFraudDetectionService:
         # First intl (25) + amount deviation (35) = 60 points -> MEDIUM
         assert result["risk_level"] == RiskLevel.MEDIUM
         assert result["status"] == TransactionStatus.CLEARED
-        assert 40 <= result["risk_score"] < 70
+        assert result["risk_score"] == 60
+        assert set(result["fraud_flags"]) == {"first_international", "amount_deviation"}
