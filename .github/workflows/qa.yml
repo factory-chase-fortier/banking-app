@@ -1,0 +1,272 @@
+name: Droid QA
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open same-repository PR number to test
+        required: true
+        type: string
+
+# Informational only: do not add this check to required branch-protection checks
+# until the QA setup has proved reliable. Failures still stay visible as failures.
+permissions:
+  contents: read
+
+concurrency:
+  group: droid-qa-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  resolve:
+    if: >-
+      (github.event_name == 'pull_request' &&
+       !github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      head: ${{ steps.pr.outputs.head }}
+      base: ${{ steps.pr.outputs.base }}
+    steps:
+      - name: Resolve and validate PR
+        id: pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const number = Number(context.payload.pull_request?.number || context.payload.inputs?.pr_number);
+            if (!Number.isSafeInteger(number) || number < 1) throw new Error('Invalid PR number');
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+            if (pr.state !== 'open' || pr.draft || pr.head.repo?.full_name !== process.env.GITHUB_REPOSITORY) {
+              throw new Error('QA only runs for open, non-draft, same-repository PRs');
+            }
+            core.setOutput('number', String(number));
+            core.setOutput('head', pr.head.sha);
+            core.setOutput('base', pr.base.sha);
+
+  qa:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      QA_BASE_SHA: ${{ needs.resolve.outputs.base }}
+      QA_HEAD_SHA: ${{ needs.resolve.outputs.head }}
+      RUN_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}
+    outputs:
+      learning: ${{ steps.options.outputs.learning }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install QA config parser
+        run: python -m pip install -r scripts/qa/requirements.txt
+      - name: Read runtime QA options and diff scope
+        id: options
+        run: |
+          python - <<'PY'
+          import os, re, subprocess, sys, yaml
+          from pathlib import Path
+          sys.path.insert(0, str(Path("scripts/qa").resolve()))
+          from scope import affected_apps
+          config = yaml.safe_load(Path(".factory/skills/qa/config.yaml").read_text())
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", os.environ["QA_BASE_SHA"] + "..." + os.environ["QA_HEAD_SHA"]],
+              text=True,
+          ).splitlines()
+          apps = affected_apps(config, changed)
+          web = "web" in apps
+          versions = {key: config["runtime"][key] for key in ("node", "npm")}
+          if not all(isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+", v) for v in versions.values()):
+              raise ValueError("QA Node/npm pins must be exact semantic versions")
+          video = config["video_evidence"]
+          compose = config["droid_control"]["compose"]
+          image = config["imagemagick"]
+          if not all(type(v) is bool for v in (video, compose, image)):
+              raise ValueError("Evidence switches must be YAML booleans")
+          learning = config["failure_learning"]
+          if learning not in ("suggest_in_report", "open_pr"):
+              raise ValueError("This workflow supports suggest_in_report/open_pr; regenerate for auto_commit")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for key, value in {
+                  "app": bool(apps), "web": web, "video": web and video,
+                  "compose": web and video and compose, "image": web and image,
+                  **versions,
+              }.items():
+                  out.write(f"{key}={str(value).lower()}\n")
+              out.write(f"learning={learning}\n")
+          PY
+      - name: Install ImageMagick
+        id: imagemagick
+        continue-on-error: true
+        if: steps.options.outputs.image == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+      - uses: actions/setup-node@v4
+        if: steps.options.outputs.app == 'true'
+        with:
+          node-version: ${{ steps.options.outputs.node }}
+      - name: Install pinned npm and application dependencies
+        if: steps.options.outputs.app == 'true'
+        env:
+          QA_NPM_VERSION: ${{ steps.options.outputs.npm }}
+        run: |
+          npm install --global "npm@$QA_NPM_VERSION"
+          bash scripts/setup.sh
+      - name: Install recording tools
+        id: recording
+        continue-on-error: true
+        if: steps.options.outputs.video == 'true' || steps.options.outputs.compose == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install Compose system prerequisites
+        id: compose_system
+        continue-on-error: true
+        if: steps.options.outputs.compose == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang libclang-dev libx264-dev pkg-config
+      - name: Set up stable Rust for the installed Droid Control renderer
+        id: compose_rust
+        continue-on-error: true
+        if: steps.options.outputs.compose == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install Droid CLI
+        if: steps.options.outputs.app == 'true'
+        run: |
+          curl -fsSL https://app.factory.ai/cli -o "$RUNNER_TEMP/install-droid.sh"
+          sh "$RUNNER_TEMP/install-droid.sh"
+          export PATH="$HOME/.local/bin:$HOME/.factory/bin:$PATH"
+          printf '%s\n' "$HOME/.local/bin" "$HOME/.factory/bin" >> "$GITHUB_PATH"
+      - name: Install the project interaction plugin
+        id: interaction_plugin
+        continue-on-error: true
+        if: steps.options.outputs.web == 'true'
+        run: |
+          droid plugin marketplace add https://github.com/Factory-AI/factory-plugins
+          droid plugin install droid-control@factory-plugins --scope project
+          droid plugin list --scope project
+      - name: Prepare the browser
+        id: browser
+        continue-on-error: true
+        if: steps.options.outputs.web == 'true'
+        run: agent-browser install
+      - name: Run branch functional QA
+        id: qa
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          CI: 'true'
+          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
+          QA_EVIDENCE_TOKEN: ${{ secrets.QA_EVIDENCE_TOKEN }}
+          REPO_ID: ${{ github.event.repository.id }}
+          CARGO_BUILD_JOBS: '2'
+          QA_EVIDENCE_SETUP: >-
+            imagemagick=${{ steps.imagemagick.outcome }};
+            recording=${{ steps.recording.outcome }};
+            compose_system=${{ steps.compose_system.outcome }};
+            compose_rust=${{ steps.compose_rust.outcome }};
+            plugin=${{ steps.interaction_plugin.outcome }};
+            browser=${{ steps.browser.outcome }}
+        run: python scripts/qa/run.py
+      - name: Upload QA report and proposed skill updates
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            qa-results/report.md
+            qa-results/skill-updates.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload raw and edited QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-results/gha-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Preserve a failed QA outcome
+        if: always() && steps.qa.outcome != 'success'
+        run: exit 1
+
+  report:
+    needs: [resolve, qa]
+    if: always() && needs.resolve.result == 'success' && needs.qa.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: qa-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-results
+      - name: Post or update the single QA report
+        uses: actions/github-script@v7
+        env:
+          QA_PR_NUMBER: ${{ needs.resolve.outputs.number }}
+          QA_HEAD_SHA: ${{ needs.resolve.outputs.head }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const issue_number = Number(process.env.QA_PR_NUMBER);
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: issue_number });
+            if (pr.state !== 'open' || pr.head.sha !== process.env.QA_HEAD_SHA) {
+              return core.notice('Ignoring stale QA report; PR moved or closed.');
+            }
+            const marker = '<!-- qa-report -->';
+            const file = 'qa-results/report.md';
+            let report = fs.existsSync(file) ? fs.readFileSync(file, 'utf8')
+              : '## QA Report\n\n:no_entry: BLOCKED: QA produced no report. Inspect the workflow log.';
+            if (!report.trimStart().startsWith('## QA Report')) report = '## QA Report\n\n' + report;
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const footer = `\n\n---\nTested commit: \`${process.env.QA_HEAD_SHA}\` · [Workflow run and downloadable evidence artifacts](${run})`;
+            const body = marker + '\n' + report.slice(0, 58000) + footer;
+            const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number, per_page: 100 });
+            const existing = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+            if (existing) await github.rest.issues.updateComment({ ...context.repo, comment_id: existing.id, body });
+            else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+
+  learning:
+    needs: [resolve, qa, report]
+    if: >-
+      always() && needs.resolve.result == 'success' &&
+      needs.qa.result != 'cancelled' &&
+      needs.qa.outputs.learning == 'open_pr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        id: download
+        continue-on-error: true
+        with:
+          name: qa-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-results
+      - name: Propose scoped failure-catalog changes in a draft PR
+        if: steps.download.outcome == 'success'
+        uses: actions/github-script@v7
+        env:
+          QA_PR_NUMBER: ${{ needs.resolve.outputs.number }}
+          QA_HEAD_SHA: ${{ needs.resolve.outputs.head }}
+        with:
+          script: |
+            await require('./scripts/qa/learning.cjs').publish({ github, context, core });

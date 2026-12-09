@@ -1,0 +1,67 @@
+version: 1
+project: Transaction Monitoring System
+platform: github
+phase: complete
+repository: factory-chase-fortier/banking-app
+answers:
+  target:
+    choice: local_app_on_hosted_compute
+    preferred_factory_environment: cf-demos
+    ci_compute: github_actions
+    url: http://localhost:5173
+    api_url: http://localhost:8000
+    branch_code_strategy: local_services_from_checked_out_branch
+    restrictions:
+      - Never use production or real financial/customer data.
+      - Mutating QA requires an isolated disposable database.
+  personas:
+    detected:
+      - name: demo_analyst
+        authentication: none
+        credentials_required: false
+    source: codebase_analysis
+  critical_flows:
+    choice: all_demo_flows
+    diff_relevant_only: true
+    synthetic_mutations: true
+    includes:
+      - held_queue
+      - account_status_risk_filters_and_pagination
+      - transaction_details_and_account_history
+      - approve_reject_escalate_with_required_notes
+      - reviewed_and_escalated_queues
+      - dashboard_counts
+      - transaction_creation_and_api_validation
+  external_services:
+    detected: []
+  cleanup:
+    choice: disposable_database
+    preserve_existing_data: true
+    delete_only_run_owned_database: true
+  imagemagick:
+    requested: true
+    installed: true
+  ci:
+    generate: true
+    check: optional
+    sticky_pr_report: true
+  video_evidence: true
+  failure_learning: open_pr
+  droid_control:
+    compose: true
+pending: []
+validation:
+  python_installer_tests_passed: 13
+  node_installer_tests_passed: 6
+  yaml_json_frontmatter: passed
+  actionlint: passed
+  project_plugin: enabled
+  browser_smoke: completed_with_existing_empty_range_bug
+  raw_recording: verified
+  nested_launcher_cleanup: verified
+  not_verified:
+    - complete_generated_headless_qa_agent_run
+    - edited_mp4_rendering
+    - github_upload_sticky_comment_and_draft_pr_publication
+review_notes:
+  - P2, deliberate test-placement difference. QA helper regressions remain separate from scripts/tests so existing app CI discovery and dependencies stay unchanged.

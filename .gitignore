@@ -50,3 +50,7 @@ coverage/
 # Build
 *.log
 .vite/
+
+# Functional QA outputs (synthetic data/evidence stay out of commits)
+qa-results/
+qa-output.txt
